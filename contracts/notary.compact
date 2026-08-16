@@ -1,0 +1,136 @@
+// ============================================================================
+// Decentralized Notary Service — notary.compact
+// ============================================================================
+// PUBLIC vs PRIVATE (the privacy design of this contract)
+// ----------------------------------------------------------------------------
+// PUBLIC (on-chain ledger, visible to every observer):
+//   - notarizations: Map<Bytes<32>, Notarization> — the registry of every
+//     notarized document. The KEY is the document fingerprint
+//     persistentHash(content). The VALUE records the block-order sequence
+//     number (when), a proof-of-ownership commitment, the disclosed owner
+//     public key and an (optional) disclosed document label.
+//   - verifications: Map<Bytes<32>, Uint<64>> — audit trail of when a
+//     possession proof was last produced for a given fingerprint.
+//   - lastNotarized / lastVerified: convenience fields so the UI can point
+//     at the most recent events.
+//   - sequence: Counter — monotonic block-order clock. Compact does not
+//     expose the current block time to circuits (only comparisons against a
+//     caller-supplied deadline), so this counter is the honest on-chain
+//     ordering mechanism for "notarized at".
+//   What an observer CAN see: fingerprints (hashes), sequence numbers, owner
+//   public keys, labels. They can NOT recover any document content from them.
+//
+// PRIVATE (witness + circuit inputs, proved inside ZK, NEVER on-chain):
+//   - content: Vector<512, Uint<8>> — the document bytes themselves. They
+//     never leave the user's machine; only a cryptographic hash is disclosed
+//     to the ledger. Anyone who later holds the document can re-compute the
+//     hash and compare it to the on-chain record (the "integrity check").
+//   - ownerSecret: Bytes<32> (witness) — secret whose hash proves ownership
+//     of a notarization when transferring it.
+//
+// DISCLOSE() is used deliberately in every circuit:
+//   1. notarize(): the document fingerprint, the owner public key and the
+//      label are disclosed — exactly the data the user chose to make public.
+//      The content is never disclosed.
+//   2. transfer(): the new owner public key and the new label are disclosed.
+//      Ownership itself is proved via persistentHash(ownerSecret) — the
+//      secret is never disclosed.
+//   3. verifyKnowledge(): the queried fingerprint is disclosed (it is public
+//      anyway); the content remains private and is only proved.
+// ============================================================================
+
+pragma language_version 0.23;
+
+import CompactStandardLibrary;
+
+// ---- Public ledger state ---------------------------------------------------
+
+export ledger notarizations: Map<Bytes<32>, Notarization>;
+export ledger verifications: Map<Bytes<32>, Uint<64>>;
+export ledger lastNotarized: Bytes<32>;
+export ledger lastVerified: Bytes<32>;
+export ledger sequence: Counter;
+
+export struct Notarization {
+  notarizedAt: Uint<64>,
+  ownerCommitment: Bytes<32>,
+  owner: Bytes<32>,
+  label: Opaque<"string">
+}
+
+// ---- Private witness (proved, never revealed) ------------------------------
+
+witness ownerSecret(): Bytes<32>;
+
+// Derive a pseudo public key from a secret. Same pattern as the reference
+// examples: preimage-resistant hashing gives the effect of a keypair inside
+// a ZK circuit.
+circuit publicKey(sk: Bytes<32>): Bytes<32> {
+  return persistentHash<Vector<2, Bytes<32>>>([pad(32, "notary:pk:"), sk]);
+}
+
+// Notarize a document: prove knowledge of its bytes, disclose only the
+// fingerprint (+ chosen owner identity and label) to the public ledger.
+export circuit notarize(
+  content: Vector<512, Uint<8>>,
+  label: Opaque<"string">
+): [] {
+  const fingerprint: Bytes<32> = persistentHash<Vector<512, Uint<8>>>(content);
+  const disclosedFingerprint: Bytes<32> = disclose(fingerprint);
+  assert(!notarizations.member(disclosedFingerprint), "Document already notarized");
+  const ownerKey: Bytes<32> = disclose(publicKey(ownerSecret()));
+  const disclosedLabel: Opaque<"string"> = disclose(label);
+  notarizations.insert(disclosedFingerprint, Notarization {
+    notarizedAt: sequence.read(),
+    ownerCommitment: disclose(persistentHash<Bytes<32>>(ownerSecret())),
+    owner: ownerKey,
+    label: disclosedLabel
+  });
+  sequence.increment(1);
+  lastNotarized = disclosedFingerprint;
+}
+
+// Transfer the ownership of an existing notarization. The caller proves they
+// know the current ownerSecret (never revealed); the new owner public key and
+// label are disclosed.
+export circuit transfer(
+  fingerprint: Bytes<32>,
+  newOwnerSecret: Bytes<32>,
+  newLabel: Opaque<"string">
+): [] {
+  const disclosedFingerprint: Bytes<32> = disclose(fingerprint);
+  assert(notarizations.member(disclosedFingerprint), "No such notarization");
+  const record = notarizations.lookup(disclosedFingerprint);
+  assert(
+    record.ownerCommitment == disclose(persistentHash<Bytes<32>>(ownerSecret())),
+    "Not the current owner of this notarization"
+  );
+  const newOwnerKey: Bytes<32> = disclose(publicKey(newOwnerSecret));
+  const disclosedLabel: Opaque<"string"> = disclose(newLabel);
+  notarizations.insert(disclosedFingerprint, Notarization {
+    notarizedAt: record.notarizedAt,
+    ownerCommitment: disclose(persistentHash<Bytes<32>>(newOwnerSecret)),
+    owner: newOwnerKey,
+    label: disclosedLabel
+  });
+  sequence.increment(1);
+  lastNotarized = disclosedFingerprint;
+}
+
+// Possession proof: prove you hold the exact bytes that produced an on-chain
+// fingerprint, without revealing those bytes. Records the verification in the
+// public audit trail (sequence-numbered).
+export circuit verifyKnowledge(
+  fingerprint: Bytes<32>,
+  content: Vector<512, Uint<8>>
+): [] {
+  const disclosedFingerprint: Bytes<32> = disclose(fingerprint);
+  assert(notarizations.member(disclosedFingerprint), "No such notarization");
+  assert(
+    persistentHash<Vector<512, Uint<8>>>(content) == disclosedFingerprint,
+    "Content does not match the notarized record"
+  );
+  verifications.insert(disclosedFingerprint, sequence.read());
+  sequence.increment(1);
+  lastVerified = disclosedFingerprint;
+}
