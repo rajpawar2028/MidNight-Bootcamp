@@ -18,7 +18,7 @@
     "proof-server:stop": "docker compose down",
     "test": "vitest run",
     "test:watch": "vitest",
-    "clean": "node -e \"const fs=require('fs');['managed','.midnight-state.json','.midnight-wallet-state','frontend/node_modules','frontend/dist'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
+    "clean": "node -e \"const fs=require('fs');['.midnight-state.json','.midnight-wallet-state','frontend/node_modules','frontend/dist'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
     "frontend:dev": "npm run dev --prefix frontend",
     "frontend:build": "npm run build --prefix frontend"
   },
