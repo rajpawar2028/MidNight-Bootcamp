@@ -30,9 +30,10 @@ cannot spend or forge an ownership claim without the secret.
 
 ```
 contracts/notary.compact   Compact contract (ledger + 3 circuits + 1 witness)
-managed/                   Generated JS/TS bindings (from `npm run compile`)
+managed/                   Compiled artifacts: contract JS bindings, ZKIR and
+                           proving/verification keys (committed, from `npm run compile`)
 src/                       CLI + deploy + wallet + network tooling (Node/TS)
-tests/                     ZK-simulator harness + behavior/privacy tests (vitest)
+tests/                     Behavior + privacy tests driving the compiled contract (vitest)
 frontend/                  Vite + React web UI (browse the registry, look up records)
 compose.yml                Local devnet: node, indexer, proof server
 ```
@@ -77,17 +78,43 @@ npm run cli notarize ./doc.pdf --label "x" --network preview
 Your wallet seed is stored in `.midnight-state.json` (gitignored). The first time a public-network
 wallet is created, the recovery phrase is printed once — back it up.
 
+## Contract Address
+
+- **Network:** Preview (`preview` — Midnight public preview network)
+- **Contract address:** not deployed yet — **no address is claimed here**
+- **Wallet address (needs funding):** `mn_addr_preview156cwrvt7r7847tlxynfvejaxtzsdc4uea96d42ye3en3dnkmmtcq8slur9`
+
+The contract has **not** been deployed to Preview from this environment yet: the Preview wallet
+holds `0 tNIGHT`, and the deployment flow (`npm run deploy -- --network preview`) correctly
+aborts rather than guessing an address. To finish the deployment:
+
+```bash
+npm run deploy -- --network preview   # will pause and wait once funded
+```
+
+1. Fund the wallet address above at the Preview faucet: `https://faucet.preview.midnight.network`
+2. Re-run `npm run deploy -- --network preview`
+3. The deployer prints the contract address and records it in `.midnight-state.json` — paste it here.
+
+Once deployed, the address above will be replaced with the real on-chain value (e.g.
+`00f1…` preview `contract` address) and mirrored to `frontend/.env.local` as
+`VITE_CONTRACT_ADDRESS`. Until then the section intentionally contains no contract address —
+fabricating one would break every lookup in the CLI and UI.
+
 ## Tests
 
 ```bash
-npm test                   # vitest — 15 behavior + privacy tests
+npm test                   # vitest — 18 behavior + privacy tests
 ```
 
-The tests run against a deterministic **ZK-simulator** (`tests/notary-simulator.ts`) that mirrors
-the compiled contract's circuit semantics in plain JS (SHA-256 stands in for Poseidon
-`persistentHash`). The suite asserts the contract's privacy contract end-to-end: content and
-secrets never appear in any ledger value; fingerprints are deterministic; possession proofs
-reveal nothing but the hash.
+The tests exercise the **actual compiled contract** (`managed/notary/contract/index.js`,
+produced by `compact compile`). Each test instantiates the real `Contract` class with a
+fixed owner-secret witness, runs its circuits (`notarize`, `transfer`, `verifyKnowledge`)
+against an in-memory ledger context, and asserts on the resulting public state — the same
+circuit entry points and `disclose()` semantics that run on-chain. The suite asserts the
+contract's privacy contract end-to-end: content and secrets never appear in any ledger
+value; fingerprints are deterministic hashes; possession proofs reveal nothing but the
+fingerprint.
 
 ## How the contract works (`contracts/notary.compact`)
 
